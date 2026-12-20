@@ -11,7 +11,7 @@
 class PhysWorld;
 struct refdef_t;
 
-enum connstate_t { ca_disconnected, ca_connected, ca_active };
+enum connstate_t { ca_disconnected, ca_connecting, ca_connected, ca_active };
 
 struct frame_t {
     bool valid = false;
@@ -108,6 +108,8 @@ struct client_state_t {
 struct client_static_t {
     connstate_t state = ca_disconnected;
     std::shared_ptr<NetChannel> chan;
+    std::string servername;  // remote server we're connected to ("" = local), for reconnect
+    double connect_time = 0;
     double realtime = 0;
     float frametime = 0;
     bool console_open = false;

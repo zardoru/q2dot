@@ -306,13 +306,32 @@ static q2cmd_t CL_CreateCmd(int msec) {
 
 void CL_SendCommand(double delta) {
     // auto-connect to the local server
-    if (cls.state == ca_disconnected && SV_Active() && !cl_noautoconnect->integer) {
+    if (cls.state == ca_disconnected && SV_Active() && !cl_noautoconnect->integer && !Cvar_VariableValue("dedicated")) {
         std::string ui = Cvar_Userinfo();
         cls.chan = SV_ConnectLocal(ui);
         if (cls.chan) {
             cls.state = ca_connected;
+            cls.servername.clear();
             Com_Printf("Connected to local server.\n");
         }
+    }
+    if (cls.state == ca_connecting) {
+        if (!cls.chan || !cls.chan->alive() || cls.realtime - cls.connect_time > 10000) {
+            Com_Printf("Couldn't connect to %s\n", cls.servername.c_str());
+            CL_Disconnect();
+            return;
+        }
+        if (!cls.chan->connected()) return;
+        // handshake: the server answers with the gamestate or a refusal
+        MsgWriter m;
+        m.byte_(clc_stringcmd);
+        m.string(va("connect %d", Q2DOT_PROTOCOL));
+        m.byte_(clc_userinfo);
+        m.string(Cvar_Userinfo().c_str());
+        cls.chan->send(m.data, true);
+        cls.userinfo_modified = false;
+        cls.state = ca_connected;
+        Com_Printf("Connected to %s\n", cls.servername.c_str());
     }
     if (cls.state != ca_active || !cls.chan) return;
 
@@ -337,16 +356,21 @@ void CL_SendCommand(double delta) {
     cl.cmds[cl.cmdseq & CMD_BACKUP_MASK] = cmd;
     cl.cmd_time[cl.cmdseq & CMD_BACKUP_MASK] = cls.realtime;
 
-    MsgWriter m;
     if (cls.userinfo_modified) {
         cls.userinfo_modified = false;
-        m.byte_(clc_userinfo);
-        m.string(Cvar_Userinfo().c_str());
+        MsgWriter u;
+        u.byte_(clc_userinfo);
+        u.string(Cvar_Userinfo().c_str());
+        cls.chan->send(u.data, true);
     }
+    // the last CMD_REDUNDANCY commands, oldest first: the server skips ones it has run
+    MsgWriter m;
+    int count = std::min(CMD_REDUNDANCY, cl.cmdseq);
     m.byte_(clc_move);
     m.long_(cl.frame.valid ? cl.frame.serverframe : -1);
     m.long_(cl.cmdseq);
-    m.append(&cmd, sizeof(cmd));
+    m.byte_(count);
+    for (int s = cl.cmdseq - count + 1; s <= cl.cmdseq; s++) m.append(&cl.cmds[s & CMD_BACKUP_MASK], sizeof(q2cmd_t));
     cls.chan->send(m.data, false);
 
     // record predicted position history for smoothing between physics ticks
@@ -381,12 +405,29 @@ void CL_Disconnect() {
         m.string("disconnect");
         cls.chan->send(m.data, true);
     }
-    cls.chan.reset();
+    cls.chan.reset();  // remote: ENet disconnects after the queued "disconnect"
+    NET_Flush();
     cls.state = ca_disconnected;
     CL_ClearState();
     if (cls.phys) cls.phys->clear();
     R_ClearWorld();
     Key_ClearStates();
+}
+
+// rerelease broadcasts name players as "##P<client>" (q2repro CL_TranslatePlayerNameTokens)
+static std::string CL_TranslatePlayerNameTokens(const std::string &s) {
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        if (!s.compare(i, 3, "##P") && i + 3 < s.size() && isdigit((unsigned char)s[i + 3])) {
+            i += 3;
+            int n = 0;
+            while (i < s.size() && isdigit((unsigned char)s[i])) n = n * 10 + (s[i++] - '0');
+            if (n < MAX_CLIENTS) out += cl.clientinfo[n].name;
+            continue;
+        }
+        out += s[i++];
+    }
+    return out;
 }
 
 // CS_SKYROTATE is "rate" (vanilla) or "rate autorotate" (rerelease). With autorotate 0
@@ -609,7 +650,7 @@ void CL_ParseServerMessage(const std::vector<uint8_t> &pkt) {
             break;
         case svc_print: {
             int level = r.byte_();
-            std::string s = Loc_Localize(r.string().c_str());
+            std::string s = CL_TranslatePlayerNameTokens(Loc_Localize(r.string().c_str()));
             if (level == PRINT_CHAT) S_StartLocalSound("misc/talk.wav");
             if (cgame && (level == PRINT_CENTER || level == PRINT_TYPEWRITER)) {
                 cgame->ParseCenterPrint(s.c_str(), 0, level == PRINT_CENTER);
@@ -733,6 +774,10 @@ void CL_ParseServerMessage(const std::vector<uint8_t> &pkt) {
 void CL_ReadPackets() {
     std::vector<uint8_t> pkt;
     while (cls.chan && cls.chan->recv(pkt)) CL_ParseServerMessage(pkt);
+    if (cls.state >= ca_connected && cls.chan && !cls.chan->alive()) {
+        Com_Printf("Connection to %s lost\n", cls.servername.c_str());
+        CL_Disconnect();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,7 +1102,33 @@ void CL_Init() {
         CL_Disconnect();
         if (SV_Active()) SV_Shutdown("Disconnected\n");
     });
-    Cmd_AddCommand("reconnect", [] { CL_Disconnect(); });
+    // reconnect: remote -> connect again; local -> the auto-connect picks it up
+    Cmd_AddCommand("reconnect", [] {
+        std::string s = cls.servername;
+        CL_Disconnect();
+        if (!s.empty()) Cbuf_AddText(va("connect \"%s\"\n", s.c_str()));
+    });
+    Cmd_AddCommand("connect", [] {
+        if (Cmd_Argc() != 2) {
+            Com_Printf("usage: connect <host>[:port]\n");
+            return;
+        }
+        std::string host = Cmd_Argv(1);
+        int port = PORT_SERVER;
+        size_t colon = host.rfind(':');
+        if (colon != std::string::npos && host.find(':') == colon) {  // not an IPv6 literal
+            port = atoi(host.c_str() + colon + 1);
+            host.resize(colon);
+        }
+        CL_Disconnect();
+        if (SV_Active()) SV_Shutdown("Server quit\n");
+        cls.chan = NET_ClientConnect(host.c_str(), port);
+        if (!cls.chan) return;
+        cls.servername = Cmd_Argv(1);
+        cls.state = ca_connecting;
+        cls.connect_time = cls.realtime;
+        Com_Printf("Connecting to %s...\n", cls.servername.c_str());
+    });
     Cmd_AddCommand("writeconfig", [] { CL_WriteConfig(); });
     Cmd_AddCommand("userinfo", [] { Com_Printf("%s\n", Cvar_Userinfo().c_str()); });
     // simkey <keyname> <0|1> [shift]: inject a real key event through Godot's Input (for testing binds)

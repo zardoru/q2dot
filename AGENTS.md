@@ -58,6 +58,11 @@ Drive the game from the command line and read logs / screenshots:
 - Useful: `viewpos`, `cl_showmiss 1` (prediction misses), `sv_tele x y z`,
   `sv_viewpos`, `developer 1`, `nav_stats`, `r_lightpoint x y z`, `r_stats`,
   `scr_testdamage [yaw] [dmg]`, `path`, `status`, `cmdlist`, `cvarlist`.
+- Network: start a listen server in the background
+  (`+set coop 1 +map base1`, or `+set dedicated 1 +map base1`), then a second
+  instance with `+set name remote +connect 127.0.0.1`. `status` on the server shows
+  clients, addresses and bandwidth; `net_droptest <percent>` drops unreliable sends
+  on that instance to simulate loss. Kill test clients by PID, not `pkill -f`.
 - Regressions to re-check after client/server changes: vanilla base1 spawns facing
   135 ("Game API: vanilla (3)"); rerelease base1 loads cgame and spawns 135;
   base1 -> base2 (`gamemap base2`) keeps input and spawns 180; walking with
@@ -78,7 +83,16 @@ Drive the game from the command line and read logs / screenshots:
 - **localization.cpp**: loc file + `Loc_Localize` (q2repro loc.c).
 - **Protocol** (`net.h`, `msg.cpp`): our own (Q2DOT_PROTOCOL). svc 1–20 vanilla
   numbering, 21+ rerelease, because game DLLs write svc bytes themselves.
-  `NetChannel` interface; only loopback exists so far (ENet planned).
+  Frames are full snapshots of raw structs (no delta yet), so both ends must be
+  the same build.
+- **Networking** (`net_enet.cpp`): `NetChannel` = loopback (local client) or ENet
+  via Godot's ENetConnection (UDP 27910, `net_port`). Reliable data and frames share
+  ENet channel 0, so a frame never overtakes earlier reliable data; frames are
+  unreliable (fragmented), zstd-compressed (`net_compress`). Handshake: client
+  sends `connect <protocol>` + userinfo; server answers with the gamestate or
+  svc_print + svc_disconnect. `clc_move` carries the last 3 commands
+  (CMD_REDUNDANCY). The server listens when maxclients > 1 (coop/deathmatch) or
+  `dedicated 1` (which forces deathmatch and skips the local client).
 - **Client**: `client.cpp` (parse, input, view, gun), `cl_ents.cpp` (entities;
   KEX 10 Hz animation lerp via `frame_servertime`), `cl_pred.cpp` (prediction +
   vanilla `CL_CheckPredictionError` smoothing), `cl_fx.cpp` (effects/TEs/beams),
@@ -102,8 +116,8 @@ Drive the game from the command line and read logs / screenshots:
 
 ## Backlog
 
-Client/server over the network (ENet `NetChannel`, connect/listen/dedicated,
-frame ack + delta fallback, cmd redundancy, multiplayer); saves (proxy stubbed);
+Networking: delta-compressed frames, a real dedicated mode (no renderer/window),
+server browser / `serverinfo`, rate limiting; saves (proxy stubbed);
 TE positions as floats; FACENORMALS; per-monster muzzleflash colours/sounds;
 cgame kfont, weapon wheel, warn-ammo; brightness tuning; LightmapGI; audio leak;
 sv_gotosky under the proxy.

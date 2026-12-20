@@ -4,6 +4,7 @@
 #include "common.h"
 #include "files.h"
 #include "server.h"
+#include "net.h"
 #include "client.h"
 
 #include <godot_cpp/classes/engine.hpp>
@@ -36,6 +37,7 @@ Q2Console::~Q2Console() {
         if (initialized) {
             CL_Shutdown();
             SV_Shutdown("Engine shutdown\n");
+            NET_Shutdown();
             SV_FreeEngine();
             FS_Shutdown();
         }
@@ -145,6 +147,7 @@ void Q2Console::init_engine() {
     com_protected([&] {
         FS_Init();
         Loc_Init();
+        NET_Init();
         SV_Init();
         CL_Init();
         Cmd_AddCommand("quit", [] {
@@ -197,10 +200,12 @@ void Q2Console::_ready() {
 void Q2Console::_physics_process(double delta) {
     if (!initialized) return;
     com_protected([&] {
+        NET_Frame();
         Cbuf_Execute();
         CL_SendCommand(delta);
         SV_Frame(delta * 1000.0);
         CL_ReadPackets();
+        NET_Flush();
     });
 }
 

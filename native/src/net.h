@@ -3,8 +3,10 @@
 #include <vector>
 #include <stdint.h>
 #include <memory>
+#include <string>
 
-#define Q2DOT_PROTOCOL 1001
+#define Q2DOT_PROTOCOL 1002
+#define CMD_REDUNDANCY 3  // clc_move carries this many most recent commands
 
 // client -> server
 enum { clc_bad, clc_nop, clc_move, clc_userinfo, clc_stringcmd };
@@ -31,6 +33,9 @@ struct NetChannel {
     virtual void send(const std::vector<uint8_t> &packet, bool reliable) = 0;
     virtual bool recv(std::vector<uint8_t> &packet) = 0;
     virtual bool is_local() const { return false; }
+    virtual bool alive() const { return true; }        // false once the peer is gone
+    virtual bool connected() const { return true; }    // false while an outgoing connect is pending
+    virtual std::string address() const { return "loopback"; }
 };
 
 struct LoopbackQueue {
@@ -51,3 +56,19 @@ struct LoopbackChannel : NetChannel {
 
 // create a connected pair: first = client side, second = server side
 std::pair<std::shared_ptr<NetChannel>, std::shared_ptr<NetChannel>> Loopback_CreatePair();
+
+// ENet transport (net_enet.cpp). Reliable and unreliable packets share channel 0,
+// so ENet holds a frame until the reliable data sent before it has arrived (the
+// ordering vanilla's netchan gets by putting both in one packet).
+#define PORT_SERVER 27910
+void NET_Init();
+void NET_Shutdown();
+void NET_Frame();   // pump both hosts: deliver received packets, accept connections
+void NET_Flush();   // push queued sends out now
+bool NET_ServerOpen(int port);
+void NET_ServerClose();
+bool NET_ServerIsOpen();
+std::shared_ptr<NetChannel> NET_ServerAccept();  // next new incoming connection, or null
+std::shared_ptr<NetChannel> NET_ClientConnect(const char *host, int port);
+void NET_ClientClose();
+double NET_ServerPopSent();

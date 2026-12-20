@@ -21,6 +21,12 @@ pmoveParams_t sv_pmp;
 static void *game_library;
 static game_import_t gi_import;
 static std::vector<sv_client_t> svs_clients;
+struct pending_conn_t {
+    std::shared_ptr<NetChannel> chan;
+    double time;
+};
+static std::vector<pending_conn_t> svs_pending;
+static double svs_bytes_sent;  // frame bytes, for status  // connected, handshake not read yet
 static bool svs_initialized;
 static int svs_spawncount;
 static std::unique_ptr<PhysWorld> sv_phys;
@@ -808,6 +814,8 @@ static void SV_InitGame() {
     Cvar_GetLatchedVars();
     svs_initialized = true;
 
+    // vanilla: a dedicated server is always multiplayer
+    if (Cvar_VariableValue("dedicated") && !Cvar_VariableValue("coop")) Cvar_FullSet("deathmatch", "1", CVAR_SERVERINFO | CVAR_LATCH);
     if (Cvar_VariableValue("coop") && Cvar_VariableValue("deathmatch")) {
         Com_Printf("Deathmatch and Coop both set, disabling Coop\n");
         Cvar_FullSet("coop", "0", CVAR_SERVERINFO | CVAR_LATCH);
@@ -825,6 +833,8 @@ static void SV_InitGame() {
     for (auto &c : svs_clients)
         if (c.state >= cs_connected) keep.push_back(c);
     svs_clients.assign(std::max(1, maxclients->integer), sv_client_t{});
+    if (maxclients->integer > 1 || Cvar_VariableValue("dedicated")) NET_ServerOpen(Cvar_Get("net_port", va("%d", PORT_SERVER), CVAR_NOSET)->integer);
+    else NET_ServerClose();
     for (size_t i = 0; i < keep.size() && i < svs_clients.size(); i++) {
         svs_clients[i] = keep[i];
         svs_clients[i].state = cs_connected;
@@ -983,6 +993,9 @@ void SV_Shutdown(const char *reason) {
     SV_ShutdownGameProgs();
     if (sv_phys) sv_phys->clear();
     svs_clients.clear();
+    svs_pending.clear();
+    NET_Flush();
+    NET_ServerClose();
     sv = server_t();
     svs_initialized = false;
 }
@@ -993,7 +1006,14 @@ void SV_Shutdown(const char *reason) {
 std::shared_ptr<NetChannel> SV_ConnectLocal(const std::string &userinfo) {
     auto pair = Loopback_CreatePair();
     if (svs_clients.empty()) svs_clients.resize(1);
-    sv_client_t &cl = svs_clients[0];
+    // the local client keeps its slot (reconnect), else takes the first free one
+    int slot = -1;
+    for (size_t i = 0; i < svs_clients.size() && slot < 0; i++)
+        if (svs_clients[i].chan && svs_clients[i].chan->is_local()) slot = (int)i;
+    for (size_t i = 0; i < svs_clients.size() && slot < 0; i++)
+        if (svs_clients[i].state == cs_free) slot = (int)i;
+    if (slot < 0) slot = 0;
+    sv_client_t &cl = svs_clients[slot];
     cl = sv_client_t{};
     cl.chan = pair.second;
     cl.userinfo = userinfo;
@@ -1001,10 +1021,76 @@ std::shared_ptr<NetChannel> SV_ConnectLocal(const std::string &userinfo) {
     cl.need_gamestate = true;
     cl.need_connect = true;
     if (ge) {
-        cl.edict = EDICT_NUM(1);
+        cl.edict = EDICT_NUM(slot + 1);
         if (sv.state == ss_game && !SV_GameConnect(cl)) return nullptr;
     }
     return pair.first;
+}
+
+// ---------------------------------------------------------------------------
+// remote clients
+
+static void SV_Reject(const std::shared_ptr<NetChannel> &chan, const char *why) {
+    Com_Printf("Rejected %s: %s", chan->address().c_str(), why);
+    MsgWriter m;
+    m.byte_(svc_print);
+    m.byte_(PRINT_HIGH);
+    m.string(va("Connection refused: %s", why));
+    m.byte_(svc_disconnect);
+    chan->send(m.data, true);
+}
+
+// first packet from a new connection: [clc_stringcmd "connect <protocol>"][clc_userinfo]
+static void SV_DirectConnect(const std::shared_ptr<NetChannel> &chan, const std::vector<uint8_t> &pkt) {
+    MsgReader r(pkt.data(), pkt.size());
+    std::string cmd, userinfo;
+    while (!r.eof() && !r.bad) {
+        int op = r.byte_();
+        if (op == clc_stringcmd) cmd = r.string();
+        else if (op == clc_userinfo) userinfo = r.string();
+        else break;
+    }
+    Cmd_TokenizeString(cmd.c_str(), false);
+    if (strcmp(Cmd_Argv(0), "connect")) return SV_Reject(chan, "bad handshake\n");
+    if (atoi(Cmd_Argv(1)) != Q2DOT_PROTOCOL) return SV_Reject(chan, va("server uses protocol %d\n", Q2DOT_PROTOCOL));
+    if (!ge || sv.state != ss_game) return SV_Reject(chan, "server is loading\n");
+    int slot = -1;
+    for (size_t i = 0; i < svs_clients.size() && slot < 0; i++)
+        if (svs_clients[i].state == cs_free) slot = (int)i;
+    if (slot < 0) return SV_Reject(chan, "server is full\n");
+
+    sv_client_t &cl = svs_clients[slot];
+    cl = sv_client_t{};
+    cl.chan = chan;
+    cl.userinfo = userinfo;
+    // vanilla SV_DirectConnect: the game sees the address as "ip"
+    std::string ip = chan->address();
+    cl.userinfo += "\\ip\\" + ip;
+    cl.state = cs_connected;
+    cl.need_gamestate = true;
+    cl.edict = EDICT_NUM(slot + 1);
+    if (!SV_GameConnect(cl)) return;
+    Com_Printf("%s connected from %s\n", cl.name.c_str(), ip.c_str());
+}
+
+static void SV_CheckNewConnections() {
+    while (auto c = NET_ServerAccept()) svs_pending.push_back({c, Sys_Milliseconds()});
+    std::vector<uint8_t> pkt;
+    for (auto it = svs_pending.begin(); it != svs_pending.end();) {
+        bool done = !it->chan->alive() || Sys_Milliseconds() - it->time > 10000;
+        if (!done && it->chan->recv(pkt)) {
+            SV_DirectConnect(it->chan, pkt);
+            done = true;
+        }
+        it = done ? svs_pending.erase(it) : std::next(it);
+    }
+}
+
+static void SV_DropClient(sv_client_t &cl, const char *reason) {
+    if (cl.state == cs_spawned && ge) ge->ClientDisconnect(cl.edict);
+    if (reason) Com_Printf("%s %s\n", cl.name.empty() ? "client" : cl.name.c_str(), reason);  // the game announces clean leaves
+    cl.state = cs_free;
+    cl.chan.reset();
 }
 
 static void SV_SendGamestate(sv_client_t &cl) {
@@ -1058,9 +1144,7 @@ static void SV_ExecuteUserCommand(sv_client_t &cl, const char *s) {
         return;
     }
     if (!strcmp(c, "disconnect")) {
-        if (cl.state == cs_spawned) ge->ClientDisconnect(cl.edict);
-        cl.state = cs_free;
-        cl.chan.reset();
+        SV_DropClient(cl, nullptr);
         return;
     }
     if (!strcmp(c, "nextserver")) {
@@ -1072,25 +1156,39 @@ static void SV_ExecuteUserCommand(sv_client_t &cl, const char *s) {
 }
 
 static void SV_ReadPackets() {
+    SV_CheckNewConnections();
     std::vector<uint8_t> pkt;
     for (auto &cl : svs_clients) {
+        if (cl.state != cs_free && cl.chan && !cl.chan->alive()) {
+            SV_DropClient(cl, "lost connection");
+            continue;
+        }
         while (cl.chan && cl.chan->recv(pkt)) {
             MsgReader r(pkt.data(), pkt.size());
             while (!r.eof() && !r.bad && cl.chan) {
                 int op = r.byte_();
                 if (op == clc_move) {
-                    q2cmd_t cmd;
+                    // the last few commands, oldest first, so one lost packet loses no input
                     cl.lastframe = r.long_();
                     int seq = r.long_();
-                    r.read(&cmd, sizeof(cmd));
-                    if (seq <= cl.lastcmdseq) continue;  // duplicate / old
-                    cl.lastcmdseq = seq;
-                    if (cl.state == cs_spawned && !sv_paused->integer) {
-                        cmd.cmd.server_frame = (uint32_t)sv.framenum;
-                        game3_cmd_ext = &cmd.ext;  // vanilla fields for the game3 proxy
-                        ge->ClientThink(cl.edict, &cmd.cmd);
-                        game3_cmd_ext = nullptr;
-                        cl.lastcmd = cmd;
+                    int count = r.byte_();
+                    if (count < 1 || count > CMD_REDUNDANCY) {
+                        Com_Printf("SV: bad clc_move count %i\n", count);
+                        break;
+                    }
+                    for (int i = 0; i < count && !r.bad; i++) {
+                        q2cmd_t cmd;
+                        r.read(&cmd, sizeof(cmd));
+                        int s = seq - count + 1 + i;
+                        if (s <= cl.lastcmdseq) continue;  // already run
+                        cl.lastcmdseq = s;
+                        if (cl.state == cs_spawned && !sv_paused->integer) {
+                            cmd.cmd.server_frame = (uint32_t)sv.framenum;
+                            game3_cmd_ext = &cmd.ext;  // vanilla fields for the game3 proxy
+                            ge->ClientThink(cl.edict, &cmd.cmd);
+                            game3_cmd_ext = nullptr;
+                            cl.lastcmd = cmd;
+                        }
                     }
                 } else if (op == clc_stringcmd) {
                     std::string s = r.string();
@@ -1178,15 +1276,17 @@ static void SV_SendClientMessages() {
     for (auto &cl : svs_clients) {
         if (cl.state < cs_connected || !cl.chan) continue;
         if (cl.need_gamestate && sv.state == ss_game) SV_SendGamestate(cl);
-        MsgWriter m;
-        m.append(cl.reliable.data.data(), cl.reliable.data.size());
+        // reliable data first; the frame after it on the same ENet channel can't overtake it
+        if (!cl.reliable.data.empty()) cl.chan->send(cl.reliable.data, true);
         cl.reliable.clear();
         if (cl.state == cs_spawned) {
+            MsgWriter m;
             m.append(cl.unreliable.data.data(), cl.unreliable.data.size());
             SV_BuildFrame(cl, m);
+            cl.chan->send(m.data, false);
+            svs_bytes_sent += m.data.size();
         }
         cl.unreliable.clear();
-        if (!m.data.empty()) cl.chan->send(m.data, true);
     }
 }
 
@@ -1350,8 +1450,15 @@ void SV_Init() {
         Com_Printf("map: %s  frame: %i  edicts: %i\n", sv.name.c_str(), sv.framenum, ge ? ge->num_edicts : 0);
         for (size_t i = 0; i < svs_clients.size(); i++)
             if (svs_clients[i].state != cs_free)
-                Com_Printf("%2i %-16s %s\n", (int)i, svs_clients[i].name.c_str(),
-                           svs_clients[i].state == cs_spawned ? "spawned" : "connected");
+                Com_Printf("%2i %-16s %-9s %s\n", (int)i, svs_clients[i].name.c_str(),
+                           svs_clients[i].state == cs_spawned ? "spawned" : "connected",
+                           svs_clients[i].chan ? svs_clients[i].chan->address().c_str() : "-");
+        static double last_t = 0, last_bytes = 0;
+        double now = Sys_Milliseconds();
+        double wire = NET_ServerPopSent();
+        if (last_t > 0) Com_Printf("frames: %.1f KB/s raw, ENet sent %.1f KB/s\n", (svs_bytes_sent - last_bytes) / (now - last_t), wire / (now - last_t));
+        last_t = now;
+        last_bytes = svs_bytes_sent;
     });
     Cmd_AddCommand("sv_trace_bench", [] {
         if (!sv.bsp || !ge) return;
