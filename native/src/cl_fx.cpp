@@ -303,8 +303,44 @@ void CL_ParseTEnt(MsgReader &r) {
         if (type == TE_WELDING_SPARKS) CL_AddDLight(pos, 100 + (rand() & 75), 1, 1, 0.3f, 100);
         break;
     case TE_BLUEHYPERBLASTER:
-        r.pos3(pos); r.pos3(dir);
+        // vanilla writes two positions; the rerelease blaster impact writes position + dir
+        r.pos3(pos);
+        if (cl.csr == &cs_remap_rerelease) r.dir(dir);
+        else r.pos3(dir);
         CL_BlasterParticles(pos, dir);
+        if (cl.csr == &cs_remap_rerelease) {
+            CL_AddDLight(pos, 150, 0.2f, 0.4f, 1, 100);
+            TE_Sound(pos, "weapons/lashit.wav");
+        }
+        break;
+    // rerelease (KEX) types; layouts as the game writes them (q2proto read_temp_entity)
+    case TE_BLUEHYPERBLASTER_2:
+        r.pos3(pos); r.dir(dir);
+        CL_BlasterParticles(pos, dir);
+        CL_AddDLight(pos, 150, 0.2f, 0.4f, 1, 100);
+        TE_Sound(pos, "weapons/lashit.wav");
+        break;
+    case TE_BERSERK_SLAM:
+        r.pos3(pos); r.dir(dir);
+        CL_ParticleEffect(pos, dir, 0xe0, 60);
+        CL_AddExplosion(pos, mod_smoke, 4, 0, 0, 0, 0, 0, true);
+        break;
+    case TE_BFG_ZAP:
+        r.pos3(pos); r.pos3(pos2);
+        CL_TrailParticles(pos, pos2, 0xd0, 4, 0.1f, 0);
+        break;
+    case TE_GRAPPLE_CABLE_2: case TE_LIGHTNING_BEAM:
+        r.short_(); r.pos3(pos); r.pos3(pos2);
+        CL_TrailParticles(pos, pos2, type == TE_LIGHTNING_BEAM ? 0xd8 : 0x00, 4, 0.05f, 0);
+        break;
+    case TE_POWER_SPLASH:  // a monster's power armor ran out (the game plays the sound)
+        r.short_(); r.byte_();
+        break;
+    case TE_EXPLOSION1_NL: case TE_EXPLOSION2_NL:  // "no light" variants
+        r.pos3(pos);
+        CL_AddExplosion(pos, mod_explo4, 15, 0, 0, 0, 0, 0, false);
+        CL_ExplosionParticles(pos);
+        TE_Sound(pos, "weapons/rocklx1a.wav");
         break;
     case TE_BLASTER: case TE_BLASTER2: case TE_FLECHETTE:
         r.pos3(pos); r.dir(dir);

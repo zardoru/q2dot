@@ -635,9 +635,24 @@ void CL_CurrentFog(cl_fog_t &out) {
 void CL_ParseServerMessage(const std::vector<uint8_t> &pkt) {
     MsgReader r(pkt.data(), pkt.size());
     bool need_prep = false;
+    // recent ops and where they started, for diagnosing a misparse
+    int hist_op[8] = {}, hist_pos[8] = {}, nhist = 0;
     while (!r.eof()) {
         if (r.bad) Com_Error(ERR_DROP, "CL_ParseServerMessage: bad read");
+        hist_pos[nhist & 7] = (int)r.pos;
         int op = r.byte_();
+        hist_op[nhist++ & 7] = op;
+        if (op <= 0 || op >= svc_last) {
+            std::string h;
+            for (int i = std::max(0, nhist - 8); i < nhist; i++) h += va(" %d@%d", hist_op[i & 7], hist_pos[i & 7]);
+            Com_Printf("packet size %d, last ops (svc@offset):%s\n", (int)pkt.size(), h.c_str());
+            if (nhist >= 2) {
+                int from = hist_pos[(nhist - 2) & 7];
+                std::string hex;
+                for (int i = from; i < std::min((int)pkt.size(), from + 48); i++) hex += va("%02x ", pkt[i]);
+                Com_Printf("bytes from previous op: %s\n", hex.c_str());
+            }
+        }
         switch (op) {
         case svc_nop: break;
         case svc_disconnect:

@@ -392,7 +392,20 @@ static void SV_BroadcastReliable(const MsgWriter &m) {
 
 static bool SV_InPVSorPHS(const vec3_t p1, const vec3_t p2, int which);
 
+// A game message must start with an svc byte. A bad one would desync every client's
+// parser and drop them, so discard it here with a warning instead.
+static bool SV_CheckGameMessage(const char *how) {
+    const auto &d = sv.multicast.data;
+    if (!d.empty() && d[0] > 0 && d[0] < svc_last) return true;
+    std::string hex;
+    for (size_t i = 0; i < d.size() && i < 32; i++) hex += va("%02x ", d[i]);
+    Com_Printf("^3%s: discarding bad game message (%d bytes): %s\n", how, (int)d.size(), hex.c_str());
+    sv.multicast.clear();
+    return false;
+}
+
 static void SV_Multicast(const vec3_t origin, multicast_t to, bool reliable) {
+    if (!SV_CheckGameMessage("multicast")) return;
     int which = -1;
     switch (to) {
     case MULTICAST_ALL: break;
@@ -414,6 +427,7 @@ static void SV_Multicast(const vec3_t origin, multicast_t to, bool reliable) {
 }
 
 static void SV_Unicast(edict_t *ent, bool reliable, uint32_t dupe_key) {
+    if (!SV_CheckGameMessage("unicast")) return;
     sv_client_t *cl = SV_ClientForEdict(ent);
     if (cl && cl->state >= cs_connected)
         (reliable ? cl->reliable : cl->unreliable).append(sv.multicast.data.data(), sv.multicast.data.size());
@@ -645,7 +659,9 @@ static void PF_Draw_StaticWorldText(const vec3_t, const vec3_t, const char *, co
 static void PF_Draw_Cylinder(const vec3_t, const float, const float, const rgba_t *, const float, const bool) {}
 static void PF_Draw_Ray(const vec3_t, const vec3_t, const float, const float, const rgba_t *, const float, const bool) {}
 static void PF_Draw_Arrow(const vec3_t, const vec3_t, const float, const rgba_t *, const rgba_t *, const float, const bool) {}
-static void PF_ReportMatchDetails_Multicast(bool) {}
+// "solely for platforms that need match result data": the rerelease game writes the
+// match report into the message buffer first (every 45 s), so discard it as q2repro does
+static void PF_ReportMatchDetails_Multicast(bool) { sv.multicast.clear(); }
 static uint32_t PF_ServerFrame() { return (uint32_t)sv.framenum; }
 static void PF_SendToClipBoard(const char *) {}
 static void *PF_GetExtension(const char *) { return nullptr; }
@@ -1433,6 +1449,19 @@ void SV_Init() {
         e->client->ps.pmove.pm_flags |= PMF_TIME_TELEPORT;
         e->client->ps.pmove.pm_time = 100;
         SV_LinkEdict(e);
+    });
+    // debug: list entities with a model: sv_ents [substring]
+    Cmd_AddCommand("sv_ents", [] {
+        if (!ge || sv.state != ss_game) return;
+        const char *filter = Cmd_Argc() > 1 ? Cmd_Argv(1) : "";
+        for (int i = 1; i < (int)ge->num_edicts; i++) {
+            edict_t *e = EDICT_NUM(i);
+            if (!e->inuse || !e->s.modelindex) continue;
+            const std::string &m = sv.configstrings[svs.csr->models + e->s.modelindex];
+            if (m.empty() || m[0] == '*' || !strstr(m.c_str(), filter)) continue;
+            Com_Printf("%4i %-40s (%i %i %i) yaw %i frame %i\n", i, m.c_str(), (int)e->s.origin[0], (int)e->s.origin[1],
+                       (int)e->s.origin[2], (int)e->s.angles[1], e->s.frame);
+        }
     });
     Cmd_AddCommand("sv_viewpos", [] {
         if (!ge || sv.state != ss_game) return;
