@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "q2dot_library_init"
+compatibility_minimum = "4.5"
+reloadable = false
+
+[libraries]
+
+linux.debug.x86_64 = "res://bin/libq2dot.so"
+linux.release.x86_64 = "res://bin/libq2dot.so"

@@ -1,0 +1,12 @@
+# build output
+native/build/
+native/.cache/
+native/compile_commands.json
+project/bin/*.so
+project/.godot/
+
+# local tools / data (not redistributable or machine-specific)
+tools/Godot_*
+ref/
+game/
+home/

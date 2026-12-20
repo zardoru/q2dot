@@ -1,0 +1,13 @@
+Vendored from q2repro (GPLv2). Do not edit casually: these define the game/cgame
+DLL ABIs (rerelease 2023 + legacy game3).
+
+  q2/shared/*.h    <- q2repro inc/shared        (unmodified)
+  q2/common/*.h    <- q2repro inc/common        (pmove.h, game3_pmove.h, game3_convert.h)
+  shared_c/*.c     <- q2repro src/shared/{shared,m_flash}.c, src/common/{pmove,game3_convert}.c
+  shared_c/game3_pmove/{old,new}.c, template.inc <- src/common/game3_pmove/{old,new,template}.c
+
+Local changes:
+  - game3_convert.{h,c}: usercmd_ext_t / game3_cmd_ext. When the engine sets it,
+    ConvertToGame3_usercmd takes upmove, impulse and lightlevel from the client
+    instead of approximating upmove = +-200 and dropping the other two.
+  - game3_pmove/template.c renamed template.inc (it's #included, not compiled alone).
