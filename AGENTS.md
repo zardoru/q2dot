@@ -35,12 +35,17 @@ ninja -C native/build                        # -> project/bin/libq2dot.so
 
 # from repo root; args after "--" are Quake command line
 tools/Godot_v4.8-stable_linux.x86_64 [--headless] --path project -- +map base1
-# rerelease data/game (user's install, read-only):
+# an installed rerelease is found automatically (Steam here); pure vanilla:
+  ... -- +set com_rerelease 0 +map base1
+# or name one (user's other install, read-only):
   ... -- +set rerelease_dir /home/zardoru/apps/quake2 +map base1
 # force the vanilla DLL even with rerelease data:  +set game_legacy 1
 ```
 
-`rerelease_dir` mounts `Q2Game.kpf` and `<rr>/baseq2` paks over ref data. The
+`rerelease_dir` mounts `Q2Game.kpf` and `<rr>/baseq2` paks over ref data.
+`sys_paths.cpp` (q2repro FS_FindBaseDir + steam.c) fills it from Steam's
+libraryfolders.vdf (GOG/Xbox registry on Windows) when empty, and basedir when
+`ref/baseq2` is missing; `com_rerelease` 1 / 0 / -1 = rerelease / classic / off. The
 installed rerelease `game_x86_64.so` links jsoncpp.so.26 (system has .27), so
 build it from `ref/q2repro/subprojects/rerelease-game` (meson + ninja into
 `game/build-rerelease`) and copy to `game/baseq2/game_x86_64.so`.
@@ -63,7 +68,8 @@ Drive the game from the command line and read logs / screenshots:
   instance with `+set name remote +connect 127.0.0.1`. `status` on the server shows
   clients, addresses and bandwidth; `net_droptest <percent>` drops unreliable sends
   on that instance to simulate loss. Kill test clients by PID, not `pkill -f`.
-- Regressions to re-check after client/server changes: vanilla base1 spawns facing
+- Regressions to re-check after client/server changes: vanilla
+  (`+set com_rerelease 0`) base1 spawns facing
   135 ("Game API: vanilla (3)"); rerelease base1 loads cgame and spawns 135;
   base1 -> base2 (`gamemap base2`) keeps input and spawns 180; walking with
   `cl_showmiss 1` gives 0 misses.

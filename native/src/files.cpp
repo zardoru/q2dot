@@ -168,7 +168,10 @@ void FS_SetGameDir(const char *basedir, const char *game) {
     }
 }
 
+void FS_FindInstall();  // sys_paths.cpp
+
 void FS_Init() {
+    FS_FindInstall();
     cvar_t *basedir = Cvar_Get("basedir", ".", CVAR_NOSET);
     Cvar_Get("rerelease_dir", "", CVAR_NOSET);
     cvar_t *game = Cvar_Get("game", "", CVAR_LATCH | CVAR_SERVERINFO);

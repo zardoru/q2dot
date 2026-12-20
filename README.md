@@ -42,12 +42,20 @@ game/baseq2/       game libraries (gamex86_64.so and/or game_x86_64.so)
 home/              config and screenshots (created on first run)
 ```
 
-For the rerelease, point `rerelease_dir` at your install. Its `Q2Game.kpf` and paks
-are then mounted on top of the data in `ref/`:
+An installed Quake 2 is found on its own, as q2repro does: Steam (native or Flatpak,
+on Linux, macOS and Windows), and GOG or the Xbox app on Windows. Its rerelease
+`Q2Game.kpf` and paks are mounted on top of the data in `ref/`, and if `ref/` has no
+`baseq2`, the install's classic data is used instead, so with Steam's Quake 2 you
+can skip the `ref/` step. `+set com_rerelease 0` plays classic Quake 2 only;
+`-1` turns detection off. Or name the rerelease install yourself:
 
 ```sh
 ... -- +set rerelease_dir ~/games/quake2 +map base1
 ```
+
+The installed rerelease's game library is a Windows DLL on Steam/GOG, so on Linux you
+still need a `game_x86_64.so` in `game/baseq2/` (build it from q2repro's
+`subprojects/rerelease-game`).
 
 If you have both game libraries, the rerelease one is used; `+set game_legacy 1`
 forces the classic one.
