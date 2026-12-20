@@ -863,8 +863,31 @@ static void CL_CalcViewValues(refdef_t &fd) {
 
     float ofov = ops->fov, nfov = ps->fov;
     fd.fov_x = ofov + lerp * (nfov - ofov);
-    CL_CombineBlends(ps, fd.blend);
-    fd.rdflags = ps->rdflags;
+    if (cgame) {
+        // q2repro (extended): lerp the server blends unless the old one was clear,
+        // then mix in the cgame pmove's liquid tint; damage is drawn as a vignette
+        float bf = ops->screen_blend[3] ? lerp : 1, df = ops->damage_blend[3] ? lerp : 1;
+        for (int i = 0; i < 4; i++) {
+            cl.view_screen_blend[i] = ops->screen_blend[i] + bf * (ps->screen_blend[i] - ops->screen_blend[i]);
+            cl.view_damage_blend[i] = ops->damage_blend[i] + df * (ps->damage_blend[i] - ops->damage_blend[i]);
+        }
+        const float *pb = cl.predicted_screen_blend;
+        if (pb[3] > 0) {
+            float *sb = cl.view_screen_blend;
+            float a2 = sb[3] + (1 - sb[3]) * pb[3];
+            float a3 = sb[3] / a2;
+            for (int i = 0; i < 3; i++) sb[i] = pb[i] + a3 * (sb[i] - pb[i]);
+            sb[3] = a2;
+        }
+        Vector4Copy(cl.view_screen_blend, fd.blend);
+        fd.rdflags = ps->rdflags | cl.predicted_rdflags;
+    } else {
+        // vanilla: one combined full-screen blend
+        CL_CombineBlends(ps, cl.view_screen_blend);
+        Vector4Clear(cl.view_damage_blend);
+        Vector4Copy(cl.view_screen_blend, fd.blend);
+        fd.rdflags = ps->rdflags;
+    }
     VectorCopy(fd.vieworg, cl.vieworg);
     VectorCopy(fd.viewangles, cl.refdef_viewangles);
     cl.refdef_fov_x = fd.fov_x;
@@ -1167,6 +1190,9 @@ void CL_Init() {
         const player_state_t &ps = cl.frame.ps;
         Com_Printf("contents %#x  blend %.2f %.2f %.2f %.2f  rdflags %#x  pm_type %i\n", CL_PointContents(cl.vieworg),
                    ps.screen_blend[0], ps.screen_blend[1], ps.screen_blend[2], ps.screen_blend[3], ps.rdflags, ps.pmove.pm_type);
+        const float *vb = cl.view_screen_blend, *vd = cl.view_damage_blend;
+        Com_Printf("view blend %.2f %.2f %.2f %.2f  damage %.2f %.2f %.2f %.2f  rdflags %#x\n", vb[0], vb[1], vb[2], vb[3], vd[0], vd[1],
+                   vd[2], vd[3], ps.rdflags | cl.predicted_rdflags);
     });
     Cmd_SetForwardHook(CL_ForwardToServer);
 

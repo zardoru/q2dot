@@ -212,6 +212,20 @@ void CL_PredictMovement() {
     if (!cl_predict->integer || (ps.pmove.pm_flags & PMF_NO_PREDICTION)) {
         for (int i = 0; i < 3; i++) cl.predicted_angles[i] = cl.viewangles[i] + ps.pmove.delta_angles[i];
         cl.predicted_valid = false;
+        if (cgame) {
+            // still need the liquid blend / underwater flag, which only the cgame
+            // pmove produces (q2repro runs one empty move, as for demo playback)
+            pmove_t pm{};
+            pm.trace = CL_PMTrace;
+            pm.clip = CL_PMClip;
+            pm.pointcontents = CL_PMPointContents;
+            pm.s = ps.pmove;
+            VectorCopy(ps.viewoffset, pm.viewoffset);
+            pm.snapinitial = true;
+            cgame->Pmove(&pm);
+            Vector4Copy(pm.screen_blend, cl.predicted_screen_blend);
+            cl.predicted_rdflags = pm.rdflags;
+        }
         return;
     }
     int ack = cl.frame.cmdseq;
@@ -255,4 +269,10 @@ void CL_PredictMovement() {
     }
     if (!cl.predicted_valid) VectorCopy(cl.predicted_origin, cl.predicted_origin_prev);
     cl.predicted_valid = true;
+    // rerelease: water/slime/lava tint and RDF_UNDERWATER come only from the cgame
+    // pmove; the server never sends them
+    if (cgame) {
+        Vector4Copy(pm.screen_blend, cl.predicted_screen_blend);
+        cl.predicted_rdflags = pm.rdflags;
+    }
 }

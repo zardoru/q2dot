@@ -5,6 +5,8 @@
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/canvas_layer.hpp>
 #include <godot_cpp/classes/node2d.hpp>
+#include <godot_cpp/classes/color_rect.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/environment.hpp>
 #include <godot_cpp/classes/world_environment.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
@@ -29,6 +31,8 @@ static Camera3D *r_camera;
 static MeshInstance3D *r_world;
 static Node2D *r_hud;
 static CanvasLayer *r_hudlayer;
+static ColorRect *r_waterwarp;  // full-screen underwater warp, under the HUD
+static cvar_t *r_waterwarp_cv;
 static std::vector<OmniLight3D *> r_lights;
 static bool palette_loaded;
 
@@ -80,6 +84,7 @@ static bool R_ViewAlive() {
         r_world = nullptr;
         r_hud = nullptr;
         r_hudlayer = nullptr;
+        r_waterwarp = nullptr;
         r_lights.clear();
     }
     return r_view != nullptr;
@@ -166,6 +171,17 @@ void R_SetView(Node3D *view) {
     r_hudlayer = memnew(CanvasLayer);
     r_hudlayer->set_layer(1);
     view->add_child(r_hudlayer);
+    r_waterwarp = memnew(ColorRect);
+    r_waterwarp->set_anchors_preset(Control::PRESET_FULL_RECT);
+    r_waterwarp->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+    {
+        Ref<ShaderMaterial> m;
+        m.instantiate();
+        m->set_shader(R_LoadShader("q2_waterwarp"));
+        r_waterwarp->set_material(m);
+    }
+    r_waterwarp->set_visible(false);
+    r_hudlayer->add_child(r_waterwarp);
     r_hud = memnew(Node2D);
     r_hudlayer->add_child(r_hud);
 }
@@ -645,6 +661,12 @@ void R_RenderFrame(const refdef_t &fd) {
         rs->global_shader_parameter_set("q2_from_world", Projection(root.affine_inverse()));
     }
     if (r_world) r_world->set_visible(r_drawworld->integer && !(fd.rdflags & RDF_NOWORLDMODEL));
+    if (r_waterwarp) {
+        if (!r_waterwarp_cv) r_waterwarp_cv = Cvar_Get("r_waterwarp", "1", CVAR_ARCHIVE);
+        bool on = (fd.rdflags & RDF_UNDERWATER) && r_waterwarp_cv->integer;
+        r_waterwarp->set_visible(on);
+        if (on) ((ShaderMaterial *)r_waterwarp->get_material().ptr())->set_shader_parameter("time", fd.time);
+    }
 
     for (auto &kv : r_instances) kv.second.used = false;
     if (r_drawentities->integer)
@@ -732,6 +754,30 @@ void R_DrawCharEx(float x, float y, float size, int ch, const float c[4]) {
     Rect2 src((ch & 15) * cw, (ch >> 4) * chh, cw, chh);
     RS()->canvas_item_add_texture_rect_region(r_hud->get_canvas_item(), Rect2(x, y, size, size), r_conchars->tex->get_rid(), src,
                                               Color(c[0], c[1], c[2], c[3]));
+}
+
+void R_DrawVignette(float frac, const float c[4]) {
+    if (!r_hud) return;
+    int w = 0, h = 0;
+    R_GetScreenSize(&w, &h);
+    float d = std::min(w, h) * frac;
+    Vector2 o[4] = {{0, 0}, {(float)w, 0}, {(float)w, (float)h}, {0, (float)h}};
+    Vector2 in[4] = {{d, d}, {w - d, d}, {w - d, h - d}, {d, h - d}};
+    Color outer(c[0], c[1], c[2], c[3]), inner(c[0], c[1], c[2], 0);
+    for (int i = 0; i < 4; i++) {  // one trapezoid per edge
+        int j = (i + 1) & 3;
+        PackedVector2Array pts;
+        pts.push_back(o[i]);
+        pts.push_back(o[j]);
+        pts.push_back(in[j]);
+        pts.push_back(in[i]);
+        PackedColorArray cols;
+        cols.push_back(outer);
+        cols.push_back(outer);
+        cols.push_back(inner);
+        cols.push_back(inner);
+        RS()->canvas_item_add_polygon(r_hud->get_canvas_item(), pts, cols);
+    }
 }
 
 void R_DrawString(int x, int y, const char *s, bool alt) {

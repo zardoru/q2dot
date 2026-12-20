@@ -67,6 +67,8 @@ void R_DrawStretchPic(int x, int y, int w, int h, int pic, float alpha = 1);
 void R_DrawStretchRotatePic(float x, float y, float w, float h, const float color[4], float angle, float pivot_x, float pivot_y, int pic);
 void R_DrawChar(int x, int y, int ch, float alpha = 1);
 void R_DrawCharEx(float x, float y, float size, int ch, const float color[4]);
+// screen-edge fade: color at the edges to transparent frac*min(w,h) in (q2repro GL_DrawVignette)
+void R_DrawVignette(float frac, const float color[4]);
 void R_DrawString(int x, int y, const char *s, bool alt = false);
 void R_DrawFill(int x, int y, int w, int h, float r, float g, float b, float a);
 void R_GetPicSize(int pic, int *w, int *h);

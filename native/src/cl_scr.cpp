@@ -377,10 +377,15 @@ void SCR_DrawHUD() {
     R_BeginFrame2D();
     R_GetScreenSize(&vid_w, &vid_h);
 
-    // full screen blend (damage, powerups, water)
-    float b[4];
-    CL_CombineBlends(&cl.frame.ps, b);
+    // full screen blend (powerups, water; vanilla: damage too), then the
+    // rerelease damage vignette (q2repro GL_Blend, gl_damageblend_frac)
+    const float *b = cl.view_screen_blend, *d = cl.view_damage_blend;
     if (b[3] > 0) R_DrawFill(0, 0, vid_w, vid_h, b[0], b[1], b[2], b[3]);
+    if (d[3] > 0) {
+        static cvar_t *frac = Cvar_Get("cl_damageblend_frac", "0.2", 0);
+        if (frac->value > 0) R_DrawVignette(std::clamp(frac->value, 0.0f, 0.5f), d);
+        else R_DrawFill(0, 0, vid_w, vid_h, d[0], d[1], d[2], d[3]);
+    }
 
     if (!cl_drawhud->integer) return;
 

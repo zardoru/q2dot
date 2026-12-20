@@ -89,6 +89,9 @@ struct client_state_t {
     double help_path_time = 0;
     vec3_t predicted_origins[CMD_BACKUP]{};
     vec3_t prediction_error{};
+    vec4_t predicted_screen_blend{};  // rerelease: liquid tint from the cgame pmove
+    int predicted_rdflags = 0;        // rerelease: RDF_UNDERWATER from the cgame pmove
+    vec4_t view_screen_blend{}, view_damage_blend{};  // what the HUD draws this frame
     struct { int frame = -1, last_frame = 0; double server_time = 0; } weapon;  // server - predicted at the acked command, faded out over a frame
     int lightlevel = 0;
 
