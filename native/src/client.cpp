@@ -265,8 +265,28 @@ static void CL_MouseMove() {
     cl.viewangles[YAW] -= m_yaw->value * mx;
     if (freelook->integer)
         cl.viewangles[PITCH] += m_pitch->value * my;
-    if (cl.viewangles[PITCH] > 89) cl.viewangles[PITCH] = 89;
-    if (cl.viewangles[PITCH] < -89) cl.viewangles[PITCH] = -89;
+}
+
+// q2repro CL_ClampPitch: the server adds delta_angles to our angles, and the pmove
+// only clamps 89..271, so clamp the sum. With a nonzero pitch delta (a loaded game
+// keeps the saved pitch there) clamping our own angles alone lets the view go past
+// vertical: upside down, with forward/back and left/right inverted.
+static void CL_ClampPitch() {
+    float pitch = cl.frame.ps.pmove.delta_angles[PITCH];
+    float angle = cl.viewangles[PITCH] + pitch;
+    if (angle < -180) angle += 360;  // wrapped
+    if (angle > 180) angle -= 360;   // wrapped
+    angle = Q_clipf(angle, -89, 89);
+    cl.viewangles[PITCH] = angle - pitch;
+}
+
+// vanilla's 16-bit view angle precision, without its wrap to 0..360: the rerelease
+// pmove adds delta_angles to the float angles and only understands sums near
+// -90..450 (pitch -389 + delta 300 is fine; wrapped to 331 + 300 it reads as
+// looking straight down, and you can't walk)
+static float CL_QuantizeAngle(float a) {
+    float q = SHORT2ANGLE(ANGLE2SHORT(a));
+    return q + 360.0f * roundf((a - q) / 360.0f);
 }
 
 static q2cmd_t CL_CreateCmd(int msec) {
@@ -288,7 +308,7 @@ static q2cmd_t CL_CreateCmd(int msec) {
     cmd.sidemove = (short)Q_clipf(side, -32767, 32767);
     q.ext.upmove = (short)Q_clipf(up, -32767, 32767);
     // rerelease angles are floats, but keep vanilla's 16-bit view angles
-    for (int i = 0; i < 3; i++) cmd.angles[i] = SHORT2ANGLE(ANGLE2SHORT(cl.viewangles[i]));
+    for (int i = 0; i < 3; i++) cmd.angles[i] = CL_QuantizeAngle(cl.viewangles[i]);
     if (in_attack.state) cmd.buttons |= BUTTON_ATTACK;
     if (in_use.state) cmd.buttons |= BUTTON_USE;
     if (q.ext.upmove > 0) cmd.buttons |= BUTTON_JUMP;
@@ -344,12 +364,13 @@ void CL_SendCommand(double delta) {
     if (!cls.console_open) {
         CL_AdjustAngles((float)delta);
         CL_MouseMove();
+        CL_ClampPitch();
     }
     q2cmd_t cmd = cls.console_open ? q2cmd_t{} : CL_CreateCmd(msec);
     if (cls.console_open) {
         cmd.cmd.msec = (byte)msec;
         cmd.ext.lightlevel = (byte)cl.lightlevel;
-        for (int i = 0; i < 3; i++) cmd.cmd.angles[i] = SHORT2ANGLE(ANGLE2SHORT(cl.viewangles[i]));
+        for (int i = 0; i < 3; i++) cmd.cmd.angles[i] = CL_QuantizeAngle(cl.viewangles[i]);
     }
 
     cl.cmdseq++;
@@ -1187,6 +1208,8 @@ void CL_Init() {
     });
     Cmd_AddCommand("viewpos", [] {
         Com_Printf("(%i %i %i) : %i\n", (int)cl.vieworg[0], (int)cl.vieworg[1], (int)cl.vieworg[2], (int)cl.refdef_viewangles[YAW]);
+        Com_Printf("view pitch %.1f  cmd angles %.1f %.1f  delta %.1f %.1f\n", cl.refdef_viewangles[PITCH], cl.viewangles[PITCH],
+                   cl.viewangles[YAW], cl.frame.ps.pmove.delta_angles[PITCH], cl.frame.ps.pmove.delta_angles[YAW]);
         const player_state_t &ps = cl.frame.ps;
         Com_Printf("contents %#x  blend %.2f %.2f %.2f %.2f  rdflags %#x  pm_type %i\n", CL_PointContents(cl.vieworg),
                    ps.screen_blend[0], ps.screen_blend[1], ps.screen_blend[2], ps.screen_blend[3], ps.rdflags, ps.pmove.pm_type);
