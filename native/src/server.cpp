@@ -52,6 +52,16 @@ static sv_client_t *SV_ClientForEdict(const edict_t *ent) {
 // ---------------------------------------------------------------------------
 // world / collision (sv_world.c over Godot physics)
 
+void SV_ClearWorld() {
+    for (int i = 0; i < (int)ge->max_edicts; i++) {
+        EDICT_NUM(i)->linked = false;
+        sv_phys->unlink_edict(i);
+        if (i < (int)sv.entities.size()) sv.entities[i] = server_entity_t{};
+    }
+}
+
+int SV_MaxClients() { return (int)svs_clients.size(); }
+
 void SV_UnlinkEdict(edict_t *ent) {
     if (!ent->linked) return;
     ent->linked = false;
@@ -891,7 +901,7 @@ static bool SV_GameConnect(sv_client_t &cl) {
     return true;
 }
 
-static void SV_SpawnServer(const char *server, const char *spawnpoint) {
+static void SV_SpawnServer(const char *server, const char *spawnpoint, int loadgame) {
     Com_Printf("------- Server Initialization -------\n");
     Com_DPrintf("SpawnServer: %s\n", server);
     double t0 = Sys_Milliseconds();
@@ -916,10 +926,13 @@ static void SV_SpawnServer(const char *server, const char *spawnpoint) {
         sv_pmp.airaccelerate = false;
     }
 
-    for (auto &cl : svs_clients) {
+    for (size_t i = 0; i < svs_clients.size(); i++) {
+        sv_client_t &cl = svs_clients[i];
         if (cl.state > cs_connected) cl.state = cs_connected;
         cl.lastframe = -1;
         cl.need_gamestate = true;
+        // a loaded game (ReadGameJson) reallocates the edicts: don't keep old pointers
+        cl.edict = EDICT_NUM((int)i + 1);
     }
 
     std::string mapfile = std::string("maps/") + server + ".bsp";
@@ -951,6 +964,9 @@ static void SV_SpawnServer(const char *server, const char *spawnpoint) {
     ge->RunFrame(false);
     ge->RunFrame(false);
 
+    // a level of this unit we've been to before (or a loaded game): restore it
+    SV_CheckForSavegame(loadgame);
+
     sv.state = ss_game;
     for (auto &cl : svs_clients)
         if (cl.state >= cs_connected && cl.need_connect) SV_GameConnect(cl);
@@ -959,10 +975,17 @@ static void SV_SpawnServer(const char *server, const char *spawnpoint) {
     Com_Printf("%s loaded in %.0f ms\n", server, Sys_Milliseconds() - t0);
 }
 
-static void SV_Map(const char *levelstring) {
-    if (sv.state == ss_dead) SV_InitGame();
-
+// q2repro SV_Map: restart = the "map" command (new game, wipes the unit's saved
+// levels); loadgame / after_init come from the "load" command (sv_save.cpp)
+void SV_Map(const char *levelstring, bool restart, int loadgame, const std::function<void()> &after_init) {
     std::string level = levelstring;
+    std::string mapcmd = level;
+    if (!level.empty() && level[0] == '!') level.erase(0, 1);  // nextserver hack (q2repro)
+    bool endofunit = restart;
+    if (!level.empty() && level[0] == '*') {
+        level.erase(0, 1);
+        endofunit = true;
+    }
     size_t plus = level.find('+');
     if (plus != std::string::npos) {
         Cvar_Set("nextserver", va("gamemap \"%s\"", level.substr(plus + 1).c_str()));
@@ -980,6 +1003,10 @@ static void SV_Map(const char *levelstring) {
     }
     if (!level.empty() && level[0] == '*') level.erase(0, 1);
 
+    // archive the level being left (or wipe the unit), before anything changes;
+    // a load has just put its own files in place, so leave them alone
+    bool saved = loadgame == LOAD_NONE && SV_AutoSaveBegin(endofunit);
+
     size_t l = level.size();
     if (l > 4 && (level.substr(l - 4) == ".cin" || level.substr(l - 4) == ".pcx" || level.substr(l - 4) == ".dm2")) {
         // no cinematics / intermission pics yet: go straight to the next server
@@ -991,7 +1018,11 @@ static void SV_Map(const char *levelstring) {
         }
         return;
     }
-    SV_SpawnServer(level.c_str(), spawnpoint.c_str());
+    if (sv.state == ss_dead || restart) SV_InitGame();
+    if (after_init) after_init();
+    sv.mapcmd = mapcmd;
+    SV_SpawnServer(level.c_str(), spawnpoint.c_str(), loadgame);
+    if (saved) SV_AutoSaveEnd();
 }
 
 void SV_Shutdown(const char *reason) {
@@ -1354,6 +1385,7 @@ void SV_Init() {
     Cvar_Get("nextserver", "", 0);
     Cvar_Get("dedicated", "0", CVAR_NOSET);
     sv_airaccelerate = Cvar_Get("sv_airaccelerate", "0", CVAR_LATCH);
+    SV_RegisterSavegames();
     sv_paused = Cvar_Get("paused", "0", 0);
     sv_enforcetime = Cvar_Get("sv_enforcetime", "0", 0);
     game_library_path = Cvar_Get("game_library", "", 0);
@@ -1372,8 +1404,7 @@ void SV_Init() {
                 return;
             }
         }
-        sv.state = ss_dead;  // don't save current level when changing
-        SV_Map(m.c_str());
+        SV_Map(m.c_str(), true);
     });
     Cmd_AddCommand("gamemap", [] {
         if (Cmd_Argc() != 2) {
@@ -1381,7 +1412,7 @@ void SV_Init() {
             return;
         }
         std::string m = Cmd_Argv(1);
-        SV_Map(m.c_str());
+        SV_Map(m.c_str(), false);
     });
     Cmd_AddCommand("killserver", [] { SV_Shutdown("Server was killed.\n"); });
     Cmd_AddCommand("sv", [] {

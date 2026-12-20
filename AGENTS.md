@@ -104,6 +104,14 @@ Drive the game from the command line and read logs / screenshots:
   DECOUPLED_LM; models lit from the LIGHTGRID_OCTREE when present; sky shader
   (rerelease `CS_SKYROTATE` is "rate autorotate"; autorotate 0 = fixed angle);
   fog/height fog via global shader uniforms (q2repro formulas).
+- **Savegames** (`sv_save.cpp`, port of q2repro save.c): `save`/`load`/`autosave`,
+  `home/baseq2/save/<dir>/` = server.ssv (engine: mapcmd, latched cvars) + game.ssv
+  (`WriteGameJson`) + per level `<map>.sv2` (configstrings, portal bits) + `<map>.sav`
+  (`WriteLevelJson`). `save/.current` is the running unit: `SV_Map` archives the level
+  being left (`SV_AutoSaveBegin`), `map` / `*` wipe it, `SV_CheckForSavegame` restores
+  a revisited level, autosave copies to `save0`. The game3 proxy wraps WriteGame/
+  ReadGame files as base64 (Godot Marshalls) and only saves if the game sets
+  GMF_ENHANCED_SAVEGAMES in g_features (`sys_allow_unsafe_savegames` overrides).
 - Keybinds mirror into Godot's InputMap as `q2:<command>` actions.
 
 ## Conventions
@@ -117,7 +125,7 @@ Drive the game from the command line and read logs / screenshots:
 ## Backlog
 
 Networking: delta-compressed frames, a real dedicated mode (no renderer/window),
-server browser / `serverinfo`, rate limiting; saves (proxy stubbed);
+server browser / `serverinfo`, rate limiting; save/load menus;
 TE positions as floats; FACENORMALS; per-monster muzzleflash colours/sounds;
 cgame kfont, weapon wheel, warn-ammo; brightness tuning; LightmapGI; audio leak;
 sv_gotosky under the proxy.

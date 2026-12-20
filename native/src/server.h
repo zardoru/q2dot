@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <functional>
 
 class PhysWorld;
 
@@ -49,6 +50,7 @@ struct server_t {
     double time_accum = 0;
     int servercount = 0;
     MsgWriter multicast;
+    std::string mapcmd;     // the map string this level was started with (for saves)
 };
 
 void SV_Init();
@@ -75,6 +77,18 @@ extern game_export_t *ge;
 extern pmoveParams_t sv_pmp;
 
 void SV_UnlinkEdict(edict_t *ent);
+void SV_ClearWorld();  // unlink every edict (before a saved level relinks them)
+int SV_MaxClients();
+
+// map changes (server.cpp)
+enum { LOAD_NONE, LOAD_NORMAL, LOAD_LEVEL_START };
+void SV_Map(const char *levelstring, bool restart, int loadgame = LOAD_NONE, const std::function<void()> &after_init = {});
+
+// savegames (sv_save.cpp, port of q2repro save.c)
+void SV_RegisterSavegames();
+bool SV_AutoSaveBegin(bool endofunit);
+void SV_AutoSaveEnd();
+void SV_CheckForSavegame(int loadgame);
 trace_t SV_Trace(const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, edict_t *passedict, contents_t contentmask);
 contents_t SV_PointContents(const vec3_t p);
 

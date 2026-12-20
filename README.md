@@ -11,7 +11,7 @@ audio and input. The aim is to play like vanilla Quake 2, quirks included;
 What works: single player, coop and deathmatch over the network (listen or
 dedicated servers over ENet), BSP rendering with lightmaps, alias models, sky, fog,
 lasers, particles and dynamic lights, client prediction, the classic and rerelease
-HUDs, rerelease bot/monster navigation and localization.
+HUDs, rerelease bot/monster navigation and localization, and savegames.
 
 Linux only for now.
 
@@ -76,6 +76,33 @@ tools/Godot_v4.8-stable_linux.x86_64 --headless --path project -- +set dedicated
 
 `status` on the server lists players and bandwidth. `net_port` changes the port.
 Both ends must run the same q2dot build — the protocol isn't stable yet.
+
+## Saving
+
+`save <name>` and `load <name>` (single player and coop), stored in
+`home/baseq2/save/<name>/`. Levels you leave are kept, so coming back to one in the
+same unit finds it as you left it, and every level change autosaves to `save0`.
+With the classic game library this needs one that writes portable saves (q2repro's
+does; the original 1997 one doesn't, so it's refused).
+
+## Credits
+
+q2dot stands on other people's work:
+
+- **[Quake 2](https://github.com/id-Software/Quake-2)** by id Software, released under
+  the GPL. The game API, protocol and much of the engine logic follow it.
+- **[Quake 2 rerelease game source](https://github.com/id-Software/quake2-rerelease-dll)**
+  by id Software and Nightdive Studios: the 2023 game/cgame API.
+- **[q2repro](https://github.com/Paril/q2repro)** by Paril, built on
+  **[Q2PRO](https://github.com/skullernet/q2pro)** by Andrey Nazarov (skuller). The
+  vendored headers and C sources under `native/src/q2/` and `native/src/shared_c/`
+  (game ABIs, player movement, game3 conversion) come from it, and much of the engine
+  is ported from it: the game3 proxy, savegames, navigation, localization, client
+  effects, view blends and more. Ported code names its original function.
+- **[Godot Engine](https://godotengine.org)** and
+  **[godot-cpp](https://github.com/godotengine/godot-cpp)** (MIT), which also bring
+  [ENet](http://enet.bespin.org) and [Zstandard](https://facebook.github.io/zstd/) for
+  networking.
 
 ## License
 

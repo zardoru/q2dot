@@ -6,6 +6,11 @@
 #include "common.h"
 
 #include <assert.h>
+#include <unistd.h>
+#include <filesystem>
+#include <fstream>
+
+#include <godot_cpp/classes/marshalls.hpp>
 
 extern "C" {
 #include "shared/game3.h"
@@ -365,18 +370,92 @@ static void wrap_SpawnEntities(const char *mapname, const char *entstring, const
     sync_edicts_game_to_server();
 }
 
-// TODO: savegames (game3 writes files; q2repro base85-wraps them into the JSON calls)
-static char *wrap_WriteGameJson(bool, size_t *json_size) {
-    if (json_size) *json_size = 0;
-    return nullptr;
+// --- savegames ---------------------------------------------------------------
+// The game3 API only writes and reads files, so (like q2repro's proxy) have the
+// game write a temp file and hand its bytes on as the "JSON" string. q2repro uses
+// base85; we use Godot's base64 (Marshalls) instead of carrying an encoder.
+
+static std::filesystem::path save_temp_path(const char *name) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::temp_directory_path(ec);
+    if (ec) Com_Error(ERR_DROP, "Couldn't find a temp dir for savegames");
+    return p / ("q2dot-" + std::to_string(getpid()) + "-" + name);
 }
-static void wrap_ReadGameJson(const char *) {}
+
+static char *file_to_base64(const std::filesystem::path &p, size_t *out_size) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) Com_Error(ERR_DROP, "Couldn't open %s", p.string().c_str());
+    std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    godot::PackedByteArray raw;
+    raw.resize((int64_t)d.size());
+    if (!d.empty()) memcpy(raw.ptrw(), d.data(), d.size());
+    godot::CharString b64 = godot::Marshalls::get_singleton()->raw_to_base64(raw).ascii();
+    size_t len = (size_t)b64.length();
+    // the engine frees the result like the rerelease's (Z_Free)
+    char *out = (char *)Z_TagMalloc((unsigned)len + 1, 0);
+    memcpy(out, b64.get_data(), len + 1);
+    if (out_size) *out_size = len;
+    return out;
+}
+
+static void base64_to_file(const char *b64, const std::filesystem::path &p) {
+    godot::PackedByteArray raw = godot::Marshalls::get_singleton()->base64_to_raw(godot::String(b64));
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    if (!f) Com_Error(ERR_DROP, "Couldn't open %s", p.string().c_str());
+    f.write((const char *)raw.ptr(), (std::streamsize)raw.size());
+    if (!f) Com_Error(ERR_DROP, "Error writing %s", p.string().c_str());
+}
+
+static char *wrap_WriteGameJson(bool autosave, size_t *json_size) {
+    sync_edicts_server_to_game();
+    std::filesystem::path p = save_temp_path("game.ssv");
+    game3_export->WriteGame(p.string().c_str(), autosave ? qtrue : qfalse);
+    char *result = file_to_base64(p, json_size);
+    std::filesystem::remove(p);
+    return result;
+}
+
+static void wrap_ReadGameJson(const char *json) {
+    std::filesystem::path p = save_temp_path("game.ssv");
+    base64_to_file(json, p);
+    game3_export->ReadGame(p.string().c_str());
+    std::filesystem::remove(p);
+    sync_edicts_game_to_server();
+}
+
 static char *wrap_WriteLevelJson(bool, size_t *json_size) {
-    if (json_size) *json_size = 0;
-    return nullptr;
+    sync_edicts_server_to_game();
+    std::filesystem::path p = save_temp_path("level.sav");
+    game3_export->WriteLevel(p.string().c_str());
+    char *result = file_to_base64(p, json_size);
+    std::filesystem::remove(p);
+    return result;
 }
-static void wrap_ReadLevelJson(const char *) {}
-static bool wrap_CanSave() { return false; }
+
+static void wrap_ReadLevelJson(const char *json) {
+    std::filesystem::path p = save_temp_path("level.sav");
+    base64_to_file(json, p);
+    game3_export->ReadLevel(p.string().c_str());
+    std::filesystem::remove(p);
+    sync_edicts_game_to_server();
+}
+
+// q2repro: original id game DLLs save raw pointers, so only games that say
+// they write portable saves (GMF_ENHANCED_SAVEGAMES in g_features, as q2repro's
+// own game does) are allowed, unless sys_allow_unsafe_savegames is set
+static bool wrap_CanSave() {
+    if (!((int)Cvar_VariableValue("g_features") & GMF_ENHANCED_SAVEGAMES) &&
+        !Cvar_VariableValue("sys_allow_unsafe_savegames")) {
+        Com_Printf("Game does not support enhanced savegames.\n");
+        return false;
+    }
+    edict_t *ent = EDICT_NUM(1);
+    if (Cvar_VariableValue("maxclients") <= 1 && ent->client && ent->client->ps.stats[STAT_HEALTH] <= 0) {
+        Com_Printf("Can't savegame while dead!\n");
+        return false;
+    }
+    return true;
+}
 
 static edict_t *wrap_ClientChooseSlot(const char *, const char *, bool, edict_t **, size_t, bool) { return nullptr; }
 
